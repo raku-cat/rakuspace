@@ -4,6 +4,9 @@
 (function () {
   var titles = [
     "watch party",
+    "meteor happens",
+    "im diamond 1",
+    "but what if you're a carrot?",
   ];
   if (titles.length) {
     document.title = titles[Math.floor(Math.random() * titles.length)];
