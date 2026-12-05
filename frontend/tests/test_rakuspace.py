@@ -498,6 +498,23 @@ def test_live_events_lowercases_streamname(client, db_path):
         rakuspace._set_live_state("raku", "offline")
 
 
+def test_live_events_pushes_live_after_quick_reconnect(client):
+    # A closing and opening that both land before the generator wakes up
+    # leave the state "live" both times; viewers still need a fresh push.
+    rakuspace._set_live_state("quick", "live")
+    try:
+        with rakuspace.app.test_request_context("/api/live/quick/events"):
+            gen = rakuspace.live_events("quick").response
+            assert next(gen) == "event: state\ndata: live\n\n"
+            next(gen)
+            rakuspace._set_live_state("quick", "offline")
+            rakuspace._set_live_state("quick", "live")
+            assert next(gen) == "event: state\ndata: live\n\n"
+            gen.close()
+    finally:
+        rakuspace._set_live_state("quick", "offline")
+
+
 def test_lowercase_usernames_migrates_mixed_case(db_path):
     _add_user(db_path, "Raku")
     _add_user(db_path, "bob")

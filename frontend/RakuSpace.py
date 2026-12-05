@@ -268,11 +268,19 @@ def _set_notify_state(userid, state):
 _live_lock = threading.RLock()
 _live_cond = threading.Condition(_live_lock)
 _live_state = {}  # username -> "live" | "offline"
+# Bumped on every publish start, so SSE listeners still see a fresh "live"
+# when a closing and opening land between two of their wakeups (a quick
+# encoder reconnect), which a plain state comparison would miss.
+_live_epoch = {}  # username -> int
 
 
 def _set_live_state(username, state):
     with _live_cond:
-        if _live_state.get(username) != state:
+        if state == "live":
+            _live_epoch[username] = _live_epoch.get(username, 0) + 1
+            _live_state[username] = state
+            _live_cond.notify_all()
+        elif _live_state.get(username) != state:
             _live_state[username] = state
             _live_cond.notify_all()
 
@@ -839,7 +847,9 @@ def live_events(streamname):
     def gen():
         _register_viewer(streamname, conn_id, viewer_username)
         try:
-            last_live = _get_live_state(streamname)
+            with _live_lock:
+                last_live = _live_state.get(streamname, "offline")
+                last_epoch = _live_epoch.get(streamname, 0)
             last_count, last_named = _viewer_snapshot(streamname)
             yield f"event: state\ndata: {last_live}\n\n"
             yield _viewers_event(last_count, last_named, viewer_username)
@@ -848,17 +858,19 @@ def live_events(streamname):
                     _live_cond.wait_for(
                         lambda: (
                             _live_state.get(streamname, "offline") != last_live
+                            or _live_epoch.get(streamname, 0) != last_epoch
                             or _viewer_snapshot(streamname) != (last_count, last_named)
                         ),
                         timeout=VIEWER_HEARTBEAT_SECONDS,
                     )
                     current_live = _live_state.get(streamname, "offline")
+                    current_epoch = _live_epoch.get(streamname, 0)
                 _touch_viewer(streamname, conn_id)
                 current_count, current_named = _viewer_snapshot(streamname)
 
                 changed = False
-                if current_live != last_live:
-                    last_live = current_live
+                if current_live != last_live or current_epoch != last_epoch:
+                    last_live, last_epoch = current_live, current_epoch
                     yield f"event: state\ndata: {last_live}\n\n"
                     changed = True
                 if current_count != last_count or current_named != last_named:

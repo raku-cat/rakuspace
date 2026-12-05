@@ -308,25 +308,27 @@
 
     let localRetryTimer = null;
 
-    // Local reconnect loop is only a fallback for a missed/stale live signal
+    // Local reconnect loop is a fallback for a missed/stale live signal
     // (e.g. a server restart resets the in-memory live state to "offline"
-    // for a user who's actually still publishing, and no fresh webhook
-    // event will arrive until they reconnect) -- normally the SSE "live"
-    // push below does the reconnecting instantly. Since that fallback case
-    // is rare, back off each failed attempt instead of hammering OME every
-    // few seconds forever; reset to the base delay the moment we're told
-    // the stream is live or actually see it play.
-    const RECONNECT_BASE_MS = 5000;
-    const RECONNECT_MAX_MS = 20 * 60 * 1000; // cap at 20 minutes between attempts
-    const RECONNECT_MULTIPLIER = 1.6;
+    // for a user who's actually still publishing, or the SSE feed itself
+    // dropped). Normally the SSE "live" push below reconnects instantly.
+    // Backs off a little per failed attempt but caps low, since an offline
+    // play attempt is cheap and a long tail just looks broken to viewers.
+    const RECONNECT_BASE_MS = 3000;
+    const RECONNECT_MAX_MS = 30 * 1000;
+    const RECONNECT_MULTIPLIER = 1.5;
     let retryDelay = RECONNECT_BASE_MS;
 
+    function cancelRetry() {
+      clearTimeout(localRetryTimer);
+      localRetryTimer = null;
+    }
     function setOffline() {
       offlineMsg.style.display = "flex";
       scheduleRetry();
     }
     function setOnline() {
-      clearTimeout(localRetryTimer);
+      cancelRetry();
       retryDelay = RECONNECT_BASE_MS;
       offlineMsg.style.display = "none";
       document.getElementById('player').style.display = "block";
@@ -433,47 +435,151 @@
     });
 
     function connectSource() {
+      cancelRetry();
+      framesArmed = false;
       player.load([{
         type: "webrtc",
         file: `wss://${host}:${port}/${appName}/${streamName}`
       }]);
     }
 
-    // Fallback retry loop -- see the comment above retryDelay. Each failed
-    // attempt waits longer than the last, up to RECONNECT_MAX_MS, instead of
-    // polling OME on a fixed short interval indefinitely.
+    // Fallback retry loop, see the comment above retryDelay. A no-op while
+    // a retry is already pending, since one failed attempt can fire both
+    // "error" and "ended" and shouldn't escalate the backoff twice.
     function scheduleRetry() {
-      clearTimeout(localRetryTimer);
+      if (localRetryTimer !== null) return;
       localRetryTimer = setTimeout(connectSource, retryDelay);
       retryDelay = Math.min(retryDelay * RECONNECT_MULTIPLIER, RECONNECT_MAX_MS);
     }
 
-    // Manual escape hatch on the offline overlay: always attempts a
-    // connection directly against OME, and resets the backoff since this is
-    // effectively a fresh signal from the viewer that it's worth trying.
-    document.getElementById("offline-retry").addEventListener("click", () => {
-      clearTimeout(localRetryTimer);
+    // Fresh reason to think it's worth trying right now: skip the backoff.
+    function retryNow() {
       retryDelay = RECONNECT_BASE_MS;
       connectSource();
+    }
+
+    // Manual escape hatch on the offline overlay: always attempts a
+    // connection directly against OME.
+    document.getElementById("offline-retry").addEventListener("click", retryNow);
+
+    // Coming back to the tab or regaining network while offline shouldn't
+    // mean waiting out whatever backoff built up in the meantime.
+    function isOffline() {
+      return offlineMsg.style.display === "flex";
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && isOffline()) retryNow();
     });
+    window.addEventListener("online", () => {
+      if (isOffline()) retryNow();
+    });
+
+    // Stall watchdog. Some deaths never surface as an OvenPlayer "error":
+    // OME's "stop" signal closes the peer and just pauses the player, and a
+    // peer can stay "connected" while frames silently stop arriving. Either
+    // way the viewer sat on a frozen frame until a page refresh. While the
+    // tab is visible (hidden tabs may stop decoding), reconnect if every
+    // received track has ended, or if a playing video hasn't produced a new
+    // frame in STALL_TIMEOUT_MS. A user pause keeps its tracks live, so it
+    // isn't mistaken for a stall. The frame check only arms once the counter
+    // has moved at least once, so a browser that never reports frames for a
+    // WebRTC stream can't trip it, and it skips while scrolled out of view
+    // (e.g. a /multistream strip tile) where rendering may be throttled.
+    const STALL_CHECK_MS = 3000;
+    const STALL_TIMEOUT_MS = 12000;
+    let lastFrameCount = -1;
+    let lastProgressAt = Date.now();
+    let framesArmed = false;
+    let onScreen = true;
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver((entries) => {
+        onScreen = entries[entries.length - 1].isIntersecting;
+      }).observe(document.getElementById("player"));
+    }
+
+    function stallReconnect(reason) {
+      console.info(`[rakuspace] player watchdog reconnecting: ${reason}`);
+      lastFrameCount = -1;
+      lastProgressAt = Date.now();
+      framesArmed = false;
+      retryNow();
+    }
+
+    function videoFrameCount(media) {
+      if (typeof media.getVideoPlaybackQuality === "function") {
+        return media.getVideoPlaybackQuality().totalVideoFrames;
+      }
+      if (typeof media.webkitDecodedFrameCount === "number") return media.webkitDecodedFrameCount;
+      return media.currentTime;
+    }
+
+    setInterval(() => {
+      const now = Date.now();
+      if (document.hidden || !onScreen || isOffline()) {
+        lastFrameCount = -1;
+        lastProgressAt = now;
+        return;
+      }
+      const media = player.getMediaElement();
+      const stream = media && media.srcObject;
+      const state = player.getState();
+      // "loading" may still hold the previous attempt's dead stream.
+      if (state === "loading" || !stream || typeof stream.getTracks !== "function") {
+        lastProgressAt = now;
+        return;
+      }
+      const tracks = stream.getTracks();
+      if (tracks.length && tracks.every((t) => t.readyState === "ended")) {
+        stallReconnect("all tracks ended");
+        return;
+      }
+      if ((state !== "playing" && state !== "stalled") || !stream.getVideoTracks().length) {
+        lastFrameCount = -1;
+        lastProgressAt = now;
+        return;
+      }
+      const frames = videoFrameCount(media);
+      if (frames !== lastFrameCount) {
+        if (lastFrameCount !== -1 && frames > lastFrameCount) framesArmed = true;
+        lastFrameCount = frames;
+        lastProgressAt = now;
+      } else if (framesArmed && now - lastProgressAt >= STALL_TIMEOUT_MS) {
+        stallReconnect(`no new video frames for ${STALL_TIMEOUT_MS / 1000}s`);
+      }
+    }, STALL_CHECK_MS);
 
     // OME's publish start/stop events (relayed via /auth/ome) drive
     // reconnects for the common case: when told the stream just went live
     // and we're not currently playing, jump the fallback retry queue and
-    // reconnect right away, resetting the backoff since we now have a real
-    // signal instead of a guess. An "offline" push is ignored -- it can
-    // arrive spuriously (e.g. off an unrelated viewer connection closing)
-    // and isn't needed anyway, since the fallback loop above already covers
-    // "stop trying so aggressively once we're offline"; only the player's
-    // own real connection events decide when to show the offline overlay.
-    const liveEvents = new EventSource(`/api/live/${streamName}/events`);
-    liveEvents.addEventListener("state", (e) => {
-      if (e.data === "live" && player.getState() !== "playing") {
-        clearTimeout(localRetryTimer);
-        retryDelay = RECONNECT_BASE_MS;
-        connectSource();
-      }
+    // reconnect right away. An "offline" push is ignored: it can arrive
+    // spuriously (e.g. off an unrelated viewer connection closing) and
+    // isn't needed anyway; only the player's own real connection events
+    // decide when to show the offline overlay.
+    //
+    // The browser retries a dropped EventSource on its own, but gives up for
+    // good on a non-200 reply (e.g. a proxy 502 while the app restarts), so
+    // reopen it ourselves when that happens. Handlers live in liveHandlers so
+    // they survive the reopen; the fresh connection's initial "state" event
+    // then reconnects us right away if the stream came back meanwhile.
+    const SSE_REOPEN_MS = 10000;
+    const liveHandlers = [];
+    let liveEvents = null;
+    function onLiveEvent(type, fn) {
+      liveHandlers.push([type, fn]);
+      if (liveEvents) liveEvents.addEventListener(type, fn);
+    }
+    function openLiveEvents() {
+      const es = new EventSource(`/api/live/${streamName}/events`);
+      liveEvents = es;
+      for (const [type, fn] of liveHandlers) es.addEventListener(type, fn);
+      es.addEventListener("error", () => {
+        if (es.readyState === EventSource.CLOSED) setTimeout(openLiveEvents, SSE_REOPEN_MS);
+      });
+    }
+    onLiveEvent("state", (e) => {
+      if (e.data === "live" && player.getState() !== "playing") retryNow();
     });
+    openLiveEvents();
 
     // ---- Global menu (viewer count) ----
     //
@@ -546,7 +652,7 @@
         if (viewerPanel.classList.contains("open")) renderViewerPanel();
       });
 
-      liveEvents.addEventListener("viewers", (e) => {
+      onLiveEvent("viewers", (e) => {
         try {
           const data = JSON.parse(e.data);
           viewerCount = data.count;

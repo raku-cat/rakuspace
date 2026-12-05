@@ -331,17 +331,32 @@
     // events (relayed via /auth/ome into this SSE feed) instead of blindly
     // polling the manifest: only try to load when we're actually told the
     // stream is live, and stop trying the instant we're told it isn't.
-    const liveEvents = new EventSource(`/api/live/${streamName}/events`);
-    liveEvents.addEventListener("state", (e) => {
-      const state = e.data;
-      if (state === liveState) return;
-      liveState = state;
-      if (state === "live") {
-        loadStream();
-      } else {
-        setOffline();
-      }
-    });
+    //
+    // The browser gives up on an EventSource for good after a non-200 reply
+    // (e.g. a proxy 502 while the app restarts), which left this page stuck
+    // offline forever, so reopen it ourselves. liveState is cleared first so
+    // the fresh connection's initial "state" event always acts.
+    function openLiveEvents() {
+      const es = new EventSource(`/api/live/${streamName}/events`);
+      es.addEventListener("state", (e) => {
+        const state = e.data;
+        if (state === liveState) return;
+        liveState = state;
+        if (state === "live") {
+          loadStream();
+        } else {
+          setOffline();
+        }
+      });
+      es.addEventListener("error", () => {
+        if (es.readyState !== EventSource.CLOSED) return;
+        setTimeout(() => {
+          liveState = null;
+          openLiveEvents();
+        }, 10000);
+      });
+    }
+    openLiveEvents();
   </script>
 </body>
 </html>
