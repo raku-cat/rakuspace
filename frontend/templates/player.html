@@ -267,6 +267,11 @@
     <div class="global-menu" id="global-menu">
       <button id="viewer-count-btn" type="button">Viewer count: &mdash;</button>
       <div class="viewer-panel" id="viewer-panel"></div>
+      <div class="menu-separator"></div>
+      {% if srt_url %}
+      <button type="button" class="copy-url-btn" data-url="{{ srt_url }}" data-label="Copy SRT URL">Copy SRT URL</button>
+      {% endif %}
+      <button type="button" class="copy-url-btn" data-url="{{ hls_url }}" data-label="Copy HLS URL">Copy HLS URL</button>
     </div>
   </div>
 
@@ -661,6 +666,23 @@
         } catch (err) {
           // malformed event -- ignore, keep showing the last good count
         }
+      });
+
+      // ---- Media player URLs ----
+      //
+      // Direct URIs for pasting into mpv/VLC etc, so nobody has to dig the
+      // LL-HLS playlist out of devtools.
+      document.querySelectorAll(".copy-url-btn").forEach((btn) => {
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          try {
+            await navigator.clipboard.writeText(btn.dataset.url);
+            btn.textContent = "Copied";
+          } catch (err) {
+            btn.textContent = "Copy failed";
+          }
+          setTimeout(() => { btn.textContent = btn.dataset.label; }, 1500);
+        });
       });
 
       menuWrap.classList.add("just-added");

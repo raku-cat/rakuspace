@@ -37,6 +37,11 @@
                         <TcpRelayWorkerCount>1</TcpRelayWorkerCount>
                     </IceCandidates>
             </WebRTC>
+            <!-- SRT playback for external media players (mpv, VLC, OBS).
+                 UDP, must differ from any SRT provider (ingest) port. -->
+            <SRT>
+                <Port>${env:OME_SRT_PUB_PORT:9998}</Port>
+            </SRT>
         </Publishers>
     </Bind>
     
@@ -105,6 +110,21 @@
                                     <Bypass>true</Bypass>
                                 </Audio>
                             </Encodes>
+                            <!-- SRT carries MPEG-TS, which needs TS packaging on
+                                 its playlist. Played as
+                                 streamid=<vhost>/<app>/<stream>/srt -->
+                            <Playlist>
+                                <Name>srt</Name>
+                                <FileName>srt</FileName>
+                                <Options>
+                                    <EnableTsPackaging>true</EnableTsPackaging>
+                                </Options>
+                                <Rendition>
+                                    <Name>source</Name>
+                                    <Video>bypass_video</Video>
+                                    <Audio>bypass_audio</Audio>
+                                </Rendition>
+                            </Playlist>
                         </OutputProfile>
                     </OutputProfiles>
                     <Providers>
@@ -118,6 +138,7 @@
                             <JitterBuffer>false</JitterBuffer>
                             <CreateDefaultPlaylist>true</CreateDefaultPlaylist>
                         </WebRTC>
+                        <SRT />
                     </Publishers>
                 </Application>
             </Applications>

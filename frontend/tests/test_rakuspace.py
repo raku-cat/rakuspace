@@ -563,3 +563,37 @@ def test_multistream_advanced_other_values_ignored(client):
     body = resp.get_data(as_text=True)
     assert 'id="menu-toggle-view"' in body
     assert 'id="menu-toggle-edit"' not in body
+
+
+# --- media player URLs ---
+
+def test_hls_short_url_redirects_to_llhls(client, monkeypatch):
+    monkeypatch.setattr(rakuspace, "OME_LLHLS_HOST", "edge.example")
+    monkeypatch.setattr(rakuspace, "OME_LLHLS_PORT", "3334")
+    monkeypatch.setattr(rakuspace, "OME_APP_NAME", "app")
+    resp = client.get("/live/raku.m3u8")
+    assert resp.status_code == 302
+    assert resp.headers["Location"] == "https://edge.example:3334/app/raku/llhls.m3u8"
+
+
+def test_hls_short_url_lowercases(client):
+    resp = client.get("/live/RAKU.m3u8")
+    assert resp.headers["Location"].endswith("/raku/llhls.m3u8")
+
+
+def test_srt_url_hidden_when_unconfigured(client, db_path, monkeypatch):
+    monkeypatch.setattr(rakuspace, "OME_SRT_PORT", "")
+    _add_user(db_path, "raku")
+    body = client.get("/live/raku").get_data(as_text=True)
+    assert "Copy SRT URL" not in body
+    assert "Copy HLS URL" in body
+
+
+def test_srt_url_shown_when_configured(client, db_path, monkeypatch):
+    monkeypatch.setattr(rakuspace, "OME_SRT_HOST", "edge.example")
+    monkeypatch.setattr(rakuspace, "OME_SRT_PORT", "9998")
+    monkeypatch.setattr(rakuspace, "OME_SRT_STREAMID", "rakuspace/{app}/{stream}/srt")
+    monkeypatch.setattr(rakuspace, "OME_APP_NAME", "app")
+    _add_user(db_path, "raku")
+    body = client.get("/live/raku").get_data(as_text=True)
+    assert 'data-url="srt://edge.example:9998?streamid=rakuspace/app/raku/srt"' in body

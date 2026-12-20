@@ -36,6 +36,13 @@ OME_APP_NAME = app.config['OME_APP_NAME']
 # port by default).
 OME_LLHLS_HOST = app.config.get('OME_LLHLS_HOST') or OME_PUBLISHER_HOST
 OME_LLHLS_PORT = app.config.get('OME_LLHLS_PORT') or OME_PUBLISHER_PORT
+# Optional SRT playback for external media players. The player page's copy
+# button only shows when OME_SRT_PORT is set. SRT has no URL path, so OME
+# picks the stream from a streamid of '<vhost>/<app>/<stream>[/<playlist>]';
+# the vhost and playlist names live in OME's Server.xml, hence the template.
+OME_SRT_HOST = app.config.get('OME_SRT_HOST') or OME_PUBLISHER_HOST
+OME_SRT_PORT = app.config.get('OME_SRT_PORT', '')
+OME_SRT_STREAMID = app.config.get('OME_SRT_STREAMID') or 'default/{app}/{stream}'
 # Base WHIP (WebRTC-HTTP Ingestion Protocol) URL for browser-based publishing
 # via /go_live, e.g. 'https://park.raku.party:3334/rakuspace'. The route
 # appends '/<userid>_<streamkey>'. Its host is authorized through the same
@@ -901,6 +908,24 @@ def _redirect_to_lowercase(streamname, prefix):
     return redirect(target)
 
 
+def llhls_url(streamname):
+    return f"https://{OME_LLHLS_HOST}:{OME_LLHLS_PORT}/{OME_APP_NAME}/{streamname}/llhls.m3u8"
+
+
+def srt_url(streamname):
+    """Direct SRT playback URI, or None when SRT isn't configured."""
+    if not OME_SRT_PORT:
+        return None
+    streamid = OME_SRT_STREAMID.format(app=OME_APP_NAME, stream=streamname)
+    return f"srt://{OME_SRT_HOST}:{OME_SRT_PORT}?streamid={streamid}"
+
+
+@app.route("/live/<streamname>.m3u8")
+def play_stream_hls(streamname):
+    # Short, typeable media player URL; OME's own LL-HLS path is long.
+    return redirect(llhls_url(quote(normalize_username(streamname), safe='')))
+
+
 @app.route("/live/<streamname>")
 def play_stream(streamname):
     resp = _redirect_to_lowercase(streamname, "")
@@ -919,6 +944,8 @@ def play_stream(streamname):
             streamname=streamname,
             streamtitle=streamtitle,
             offline_image_url=offline_image_url,
+            hls_url=llhls_url(streamname),
+            srt_url=srt_url(streamname),
             OME_PUBLISHER_HOST=OME_PUBLISHER_HOST,
             OME_PUBLISHER_PORT=OME_PUBLISHER_PORT,
             OME_APP_NAME=OME_APP_NAME

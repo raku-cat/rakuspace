@@ -25,6 +25,16 @@ OME_PUBLISHER_PORT = '3334'
 # OME_LLHLS_HOST = 'localhost'
 # OME_LLHLS_PORT = '3334'
 
+# Optional: SRT playback for external media players (mpv, VLC, OBS), shown
+# as a copy button in the player page's menu. Needs an SRT publisher in
+# OME's Server.xml (see backend/README.md). Leave OME_SRT_PORT blank to hide
+# the button. OME_SRT_HOST defaults to OME_PUBLISHER_HOST. OME_SRT_STREAMID
+# is '<vhost>/<app>/<stream>[/<playlist>]' with {app} and {stream} filled in
+# by the app; match the vhost and playlist names to your Server.xml.
+# OME_SRT_HOST = 'localhost'
+OME_SRT_PORT = ''
+# OME_SRT_STREAMID = 'default/{app}/{stream}/srt'
+
 # Base WHIP (WebRTC-HTTP Ingestion Protocol) ingest URL, used by the
 # in-browser "Go Live!" screenshare page (/go_live) to publish directly from
 # the browser instead of an external RTMP client. Must be https://. Its host

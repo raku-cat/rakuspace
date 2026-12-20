@@ -60,5 +60,28 @@ CORS headers, check that `<Defaults><CrossDomains>` is actually present; if you'
 0.19.1, no config fixes this and an OME upgrade is the only way around the bug.
 
 
+### SRT playback
+SRT gives external media players (mpv, VLC, OBS) sub second latency, which LL-HLS can't in
+most players. It needs three things in `Server.xml`, all shown in the samples:
+
+1. A bind under `<Bind><Publishers>`: `<SRT><Port>9998</Port></SRT>`. It must use a different
+   port from any SRT *provider* (ingest).
+2. `<SRT />` under the application's `<Publishers>`.
+3. A playlist with `<EnableTsPackaging>true</EnableTsPackaging>`. SRT carries MPEG-TS, which
+   supports H.264, H.265 and AAC but not Opus, so the rendition needs an AAC track: `aac_audio`
+   where the profile transcodes (single server, origin), or `bypass_audio` on an edge that
+   receives the origin's AAC track already made.
+
+Playback URL: `srt://<host>:9998?streamid=<vhost>/<app>/<stream>/<playlist>`. The app builds this
+from `OME_SRT_HOST`/`OME_SRT_PORT`/`OME_SRT_STREAMID` and shows it as a copy button in the
+player menu. No AdmissionWebhook change is needed: `verify_webhook()` already allows all
+playback.
+
+Network: SRT is UDP, so the port needs its own UDP forward/firewall rule and a `/udp` publish
+on the OME container. It can't go through an HTTP reverse proxy or auth layer; the host players
+connect to must resolve straight to OME. It has no TLS (SRT's own passphrase is per port and
+shared by everyone, so it isn't used here). ffmpeg based players read `latency=` in
+microseconds, not milliseconds.
+
 ## Origin/Edge configuration
-Though not in any way necessary, the files `Server.xml_Origin` and `Server.xml_Edge` provide a sample configuration needed to run an edge instance and origin instance of OME instead of having the provider and publisher on one instance. The WebRTC/WHIP *provider* (ingest) belongs on the origin (alongside RTMP) since that's where publishes land; `Server.xml_Edge` stays playback-only and doesn't need it.
+Though not in any way necessary, the files `Server.xml_Origin` and `Server.xml_Edge` provide a sample configuration needed to run an edge instance and origin instance of OME instead of having the provider and publisher on one instance. The WebRTC/WHIP *provider* (ingest) belongs on the origin (alongside RTMP) since that's where publishes land; `Server.xml_Edge` stays playback-only and doesn't need it. The SRT publisher goes on the edge.
